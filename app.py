@@ -6,7 +6,7 @@ from flask import Flask, request, send_file
 app = Flask(__name__)
 
 # Environment Variables
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "8683567412:AAGPRddQht8SulMbHL3VdwkV0KA9Q281cl4")
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN", "YOUR_AIPIPE_TOKEN") 
 HOST_URL = os.environ.get("HOST_URL", "https://your-app-name.onrender.com") 
 LOG_FILE = "run.jsonl"
