@@ -18,35 +18,48 @@ def log_to_jsonl(log_data):
         f.write(json.dumps(log_data) + '\n')
 
 def process_with_llm(question):
-    """Calls AI Pipe proxy using standard API formatting."""
-    url = "https://aipipe.org/api/v1/chat/completions" # Updated to standard API proxy route
+    """Calls AI Pipe using the strict Gemini documentation structure."""
+    
+    # Using the exact Gemini endpoint and explicitly specifying gemini-2.5-flash
+    url = "https://aipipe.org/geminiv1beta/models/gemini-2.5-flash:generateContent"
     
     headers = {
         "Authorization": f"Bearer {AIPIPE_TOKEN}", 
         "Content-Type": "application/json"
     }
     
-    system_prompt = """
-    You are an expert data analyst. The user will give you a data problem.
-    You must calculate the answer and reply with ONLY a single JSON object representing the answer. 
-    Do not use markdown formatting like ```json. Output raw JSON only.
-    """
+    # Prepending the system instruction directly to the user question
+    prompt_text = f"""You are an expert data analyst. The user will give you a data problem.
+You must calculate the answer and reply with ONLY a single JSON object representing the answer. 
+Do not use markdown formatting like ```json. Output raw JSON only.
+
+User Question: {question}"""
     
+    # Exact body structure from the provided Gemini documentation
     payload = {
-        "model": "google/gemini-2.5-flash",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": question}
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt_text}
+                ]
+            }
         ]
     }
     
     try:
+        print(f"Sending request to AI Pipe API...", file=sys.stderr)
         response = requests.post(url, headers=headers, json=payload)
+        
+        # If AI Pipe throws an error (like 401 Unauthorized or 400 Bad Request), this catches it
         response.raise_for_status() 
         
         response_data = response.json()
-        llm_output = response_data['choices'][0]['message']['content'].strip()
         
+        # Extracting text from Gemini's specific response structure
+        llm_output = response_data['candidates'][0]['content']['parts'][0]['text'].strip()
+        print(f"Received successful response from AI Pipe.", file=sys.stderr)
+        
+        # Clean up markdown if the LLM stubbornly adds it
         if llm_output.startswith("```json"):
             llm_output = llm_output.replace("```json", "", 1)
         if llm_output.endswith("```"):
@@ -55,7 +68,9 @@ def process_with_llm(question):
         return json.loads(llm_output.strip())
         
     except Exception as e:
-        # Broad catch to ensure the LLM function never crashes the whole server
+        print(f"AI Pipe Request Failed: {str(e)}", file=sys.stderr)
+        if 'response' in locals():
+            print(f"AI Pipe Error Body: {response.text}", file=sys.stderr)
         return {"error": f"LLM Processing failed: {str(e)}"}
 
 @app.route('/', methods=['GET'])
@@ -72,31 +87,36 @@ def get_logs():
 def telegram_webhook():
     try:
         if not TELEGRAM_TOKEN:
-            print("ERROR: TELEGRAM_TOKEN is not set in Render Environment Variables.", file=sys.stderr)
+            print("ERROR: TELEGRAM_TOKEN is missing.", file=sys.stderr)
             return "Token Error", 200
 
         update = request.json
+        print(f"Received message from Telegram.", file=sys.stderr)
         
         if update and "message" in update and "text" in update["message"]:
             chat_id = update["message"]["chat"]["id"]
             user_question = update["message"]["text"]
             
+            # Step 1: Send to AI Pipe
             answer_json = process_with_llm(user_question)
             
+            # Step 2: Format final response
             final_response = {
                 "answer": answer_json,
                 "log_url": f"{HOST_URL}/run.jsonl"
             }
             
+            # Step 3: Log it
             log_to_jsonl({"question": user_question, "final_response": final_response})
             
+            # Step 4: Reply to Telegram
             send_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_TOKEN}/sendMessage"
-            requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
+            req = requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
+            print(f"Sent reply to Telegram. Status Code: {req.status_code}", file=sys.stderr)
             
         return "OK", 200
         
     except Exception as e:
-        # If ANYTHING crashes, print the exact trace to Render logs and return 200 to clear Telegram queue
         print(f"CRASH IN WEBHOOK: {e}", file=sys.stderr)
         traceback.print_exc()
         return "OK", 200
