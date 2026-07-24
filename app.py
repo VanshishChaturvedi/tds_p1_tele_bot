@@ -1,11 +1,12 @@
 import os
 import json
+import traceback
+import sys
 import requests
 from flask import Flask, request, send_file
 
 app = Flask(__name__)
 
-# Strictly pulling from Render Environment Variables
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN") 
 HOST_URL = os.environ.get("HOST_URL") 
@@ -18,7 +19,7 @@ def log_to_jsonl(log_data):
 
 def process_with_llm(question):
     """Calls AI Pipe proxy using standard API formatting."""
-    url = "https://aipipe.org/openrouter/v1/chat/completions" 
+    url = "https://aipipe.org/api/v1/chat/completions" # Updated to standard API proxy route
     
     headers = {
         "Authorization": f"Bearer {AIPIPE_TOKEN}", 
@@ -46,7 +47,6 @@ def process_with_llm(question):
         response_data = response.json()
         llm_output = response_data['choices'][0]['message']['content'].strip()
         
-        # Clean up markdown if the LLM adds it
         if llm_output.startswith("```json"):
             llm_output = llm_output.replace("```json", "", 1)
         if llm_output.endswith("```"):
@@ -54,49 +54,52 @@ def process_with_llm(question):
             
         return json.loads(llm_output.strip())
         
-    except requests.exceptions.RequestException as e:
-        return {"error": f"API Request failed: {str(e)}"}
-    except json.JSONDecodeError:
-        return {"error": "LLM did not return valid JSON."}
-    except KeyError:
-        return {"error": "Unexpected API response structure."}
+    except Exception as e:
+        # Broad catch to ensure the LLM function never crashes the whole server
+        return {"error": f"LLM Processing failed: {str(e)}"}
 
-# 0. Root route to fix the 404 error
 @app.route('/', methods=['GET'])
 def home():
     return "Bot is live and running.", 200
 
-# 1. Serves the run.jsonl file for grading
 @app.route('/run.jsonl', methods=['GET'])
 def get_logs():
     if not os.path.exists(LOG_FILE):
         open(LOG_FILE, 'w').close()
     return send_file(LOG_FILE, mimetype='application/jsonlines+json')
 
-# 2. Listens for messages from Telegram
 @app.route(f'/{TELEGRAM_TOKEN}', methods=['POST'])
 def telegram_webhook():
-    if not TELEGRAM_TOKEN:
-        return "TELEGRAM_TOKEN not set", 500
+    try:
+        if not TELEGRAM_TOKEN:
+            print("ERROR: TELEGRAM_TOKEN is not set in Render Environment Variables.", file=sys.stderr)
+            return "Token Error", 200
 
-    update = request.json
-    
-    if update and "message" in update and "text" in update["message"]:
-        chat_id = update["message"]["chat"]["id"]
-        user_question = update["message"]["text"]
+        update = request.json
         
-        answer_json = process_with_llm(user_question)
-        final_response = {
-            "answer": answer_json,
-            "log_url": f"{HOST_URL}/run.jsonl"
-        }
+        if update and "message" in update and "text" in update["message"]:
+            chat_id = update["message"]["chat"]["id"]
+            user_question = update["message"]["text"]
+            
+            answer_json = process_with_llm(user_question)
+            
+            final_response = {
+                "answer": answer_json,
+                "log_url": f"{HOST_URL}/run.jsonl"
+            }
+            
+            log_to_jsonl({"question": user_question, "final_response": final_response})
+            
+            send_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_TOKEN}/sendMessage"
+            requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
+            
+        return "OK", 200
         
-        log_to_jsonl({"question": user_question, "final_response": final_response})
-        
-        send_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_TOKEN}/sendMessage"
-        requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
-        
-    return "OK", 200
+    except Exception as e:
+        # If ANYTHING crashes, print the exact trace to Render logs and return 200 to clear Telegram queue
+        print(f"CRASH IN WEBHOOK: {e}", file=sys.stderr)
+        traceback.print_exc()
+        return "OK", 200
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)
