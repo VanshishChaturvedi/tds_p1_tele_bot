@@ -5,10 +5,10 @@ from flask import Flask, request, send_file
 
 app = Flask(__name__)
 
-# Environment Variables
+# Pulling strictly from Render Environment Variables - NO hardcoded keys here!
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN", "YOUR_AIPIPE_TOKEN") 
-HOST_URL = os.environ.get("HOST_URL", "https://your-app-name.onrender.com") 
+AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN") 
+HOST_URL = os.environ.get("HOST_URL") 
 LOG_FILE = "run.jsonl"
 
 def log_to_jsonl(log_data):
@@ -20,11 +20,10 @@ def process_with_llm(question):
     """
     Calls the AI Pipe proxy using standard API formatting to solve the problem.
     """
-    # Using the AI Pipe OpenRouter endpoint
     url = "https://aipipe.org/openrouter/v1/chat/completions" 
     
     headers = {
-        "Authorization": f"Bearer {AIPIPE_TOKEN}", #
+        "Authorization": f"Bearer {AIPIPE_TOKEN}", 
         "Content-Type": "application/json"
     }
     
@@ -46,23 +45,21 @@ def process_with_llm(question):
         response = requests.post(url, headers=headers, json=payload)
         response.raise_for_status() 
         
-        # Extract the text content from the proxy's response
         response_data = response.json()
         llm_output = response_data['choices'][0]['message']['content'].strip()
         
-        # Remove any stray markdown code blocks the LLM might stubbornly include
+        # Clean up any markdown blocks the LLM might try to return
         if llm_output.startswith("```json"):
             llm_output = llm_output.replace("```json", "", 1)
         if llm_output.endswith("```"):
             llm_output = llm_output.rsplit("```", 1)[0]
             
-        # Parse it into a dictionary to ensure it is valid JSON
         return json.loads(llm_output.strip())
         
     except requests.exceptions.RequestException as e:
         return {"error": f"API Request failed: {str(e)}"}
     except json.JSONDecodeError:
-        return {"error": "LLM did not return valid JSON. Output was: " + llm_output}
+        return {"error": "LLM did not return valid JSON."}
     except KeyError:
         return {"error": "Unexpected API response structure."}
 
@@ -76,13 +73,17 @@ def get_logs():
 # 2. This listens for messages from Telegram
 @app.route(f'/{TELEGRAM_TOKEN}', methods=['POST'])
 def telegram_webhook():
+    # If the token wasn't set in Render, stop immediately to prevent errors
+    if not TELEGRAM_TOKEN:
+        return "TELEGRAM_TOKEN environment variable not set", 500
+
     update = request.json
     
-    if "message" in update and "text" in update["message"]:
+    if update and "message" in update and "text" in update["message"]:
         chat_id = update["message"]["chat"]["id"]
         user_question = update["message"]["text"]
         
-        # Get answer and format exactly as requested by the grading instructions
+        # Get answer and format exactly as requested by grading instructions
         answer_json = process_with_llm(user_question)
         final_response = {
             "answer": answer_json,
