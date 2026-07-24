@@ -5,7 +5,7 @@ from flask import Flask, request, send_file
 
 app = Flask(__name__)
 
-# Pulling strictly from Render Environment Variables - NO hardcoded keys here!
+# Strictly pulling from Render Environment Variables
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN") 
 HOST_URL = os.environ.get("HOST_URL") 
@@ -17,9 +17,7 @@ def log_to_jsonl(log_data):
         f.write(json.dumps(log_data) + '\n')
 
 def process_with_llm(question):
-    """
-    Calls the AI Pipe proxy using standard API formatting to solve the problem.
-    """
+    """Calls AI Pipe proxy using standard API formatting."""
     url = "https://aipipe.org/openrouter/v1/chat/completions" 
     
     headers = {
@@ -48,7 +46,7 @@ def process_with_llm(question):
         response_data = response.json()
         llm_output = response_data['choices'][0]['message']['content'].strip()
         
-        # Clean up any markdown blocks the LLM might try to return
+        # Clean up markdown if the LLM adds it
         if llm_output.startswith("```json"):
             llm_output = llm_output.replace("```json", "", 1)
         if llm_output.endswith("```"):
@@ -63,19 +61,23 @@ def process_with_llm(question):
     except KeyError:
         return {"error": "Unexpected API response structure."}
 
-# 1. This makes your run.jsonl file public for grading
+# 0. Root route to fix the 404 error
+@app.route('/', methods=['GET'])
+def home():
+    return "Bot is live and running.", 200
+
+# 1. Serves the run.jsonl file for grading
 @app.route('/run.jsonl', methods=['GET'])
 def get_logs():
     if not os.path.exists(LOG_FILE):
         open(LOG_FILE, 'w').close()
     return send_file(LOG_FILE, mimetype='application/jsonlines+json')
 
-# 2. This listens for messages from Telegram
+# 2. Listens for messages from Telegram
 @app.route(f'/{TELEGRAM_TOKEN}', methods=['POST'])
 def telegram_webhook():
-    # If the token wasn't set in Render, stop immediately to prevent errors
     if not TELEGRAM_TOKEN:
-        return "TELEGRAM_TOKEN environment variable not set", 500
+        return "TELEGRAM_TOKEN not set", 500
 
     update = request.json
     
@@ -83,17 +85,14 @@ def telegram_webhook():
         chat_id = update["message"]["chat"]["id"]
         user_question = update["message"]["text"]
         
-        # Get answer and format exactly as requested by grading instructions
         answer_json = process_with_llm(user_question)
         final_response = {
             "answer": answer_json,
             "log_url": f"{HOST_URL}/run.jsonl"
         }
         
-        # Log it
         log_to_jsonl({"question": user_question, "final_response": final_response})
         
-        # Reply to Telegram
         send_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_TOKEN}/sendMessage"
         requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
         
