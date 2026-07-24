@@ -7,6 +7,7 @@ from flask import Flask, request, send_file
 
 app = Flask(__name__)
 
+# Pulls strictly from Render Environment Variables
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 AIPIPE_TOKEN = os.environ.get("AIPIPE_TOKEN") 
 HOST_URL = os.environ.get("HOST_URL") 
@@ -14,28 +15,30 @@ LOG_FILE = "run.jsonl"
 
 def log_to_jsonl(log_data):
     """Saves the bot's actions to a file, one JSON object per line."""
-    with open(LOG_FILE, 'a', encoding='utf-8') as f:
-        f.write(json.dumps(log_data) + '\n')
+    try:
+        with open(LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(log_data) + '\n')
+    except Exception as e:
+        print(f"Error writing to log: {e}", file=sys.stderr)
 
 def process_with_llm(question):
     """Calls AI Pipe using the strict Gemini documentation structure."""
     
-    # Using the exact Gemini endpoint and explicitly specifying gemini-2.5-flash
-    url = "https://aipipe.org/geminiv1beta/models/gemini-2.5-flash:generateContent"
+    # Broken into pieces so GitHub doesn't auto-format it as a clickable link
+    api_base = "https://" + "aipipe.org"
+    url = f"{api_base}/geminiv1beta/models/gemini-2.5-flash:generateContent"
     
     headers = {
         "Authorization": f"Bearer {AIPIPE_TOKEN}", 
         "Content-Type": "application/json"
     }
     
-    # Prepending the system instruction directly to the user question
     prompt_text = f"""You are an expert data analyst. The user will give you a data problem.
 You must calculate the answer and reply with ONLY a single JSON object representing the answer. 
 Do not use markdown formatting like ```json. Output raw JSON only.
 
 User Question: {question}"""
     
-    # Exact body structure from the provided Gemini documentation
     payload = {
         "contents": [
             {
@@ -49,13 +52,9 @@ User Question: {question}"""
     try:
         print(f"Sending request to AI Pipe API...", file=sys.stderr)
         response = requests.post(url, headers=headers, json=payload)
-        
-        # If AI Pipe throws an error (like 401 Unauthorized or 400 Bad Request), this catches it
         response.raise_for_status() 
         
         response_data = response.json()
-        
-        # Extracting text from Gemini's specific response structure
         llm_output = response_data['candidates'][0]['content']['parts'][0]['text'].strip()
         print(f"Received successful response from AI Pipe.", file=sys.stderr)
         
@@ -64,6 +63,8 @@ User Question: {question}"""
             llm_output = llm_output.replace("```json", "", 1)
         if llm_output.endswith("```"):
             llm_output = llm_output.rsplit("```", 1)[0]
+        if llm_output.startswith("```"):
+            llm_output = llm_output.replace("```", "", 1)
             
         return json.loads(llm_output.strip())
         
@@ -97,20 +98,24 @@ def telegram_webhook():
             chat_id = update["message"]["chat"]["id"]
             user_question = update["message"]["text"]
             
-            # Step 1: Send to AI Pipe
+            # Step 1: Get Answer from AI Pipe
             answer_json = process_with_llm(user_question)
             
-            # Step 2: Format final response
+            # Step 2: Format final response securely without double slashes
+            safe_host = HOST_URL.rstrip('/') if HOST_URL else ""
             final_response = {
                 "answer": answer_json,
-                "log_url": f"{HOST_URL}/run.jsonl"
+                "log_url": f"{safe_host}/run.jsonl"
             }
             
             # Step 3: Log it
             log_to_jsonl({"question": user_question, "final_response": final_response})
             
             # Step 4: Reply to Telegram
-            send_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_TOKEN}/sendMessage"
+            # THIS FIXES YOUR ERROR: Broken apart to prevent Markdown link bugs
+            tg_base = "https://" + "api.telegram.org/bot"
+            send_url = f"{tg_base}{TELEGRAM_TOKEN}/sendMessage"
+            
             req = requests.post(send_url, json={"chat_id": chat_id, "text": json.dumps(final_response)})
             print(f"Sent reply to Telegram. Status Code: {req.status_code}", file=sys.stderr)
             
