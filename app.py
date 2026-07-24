@@ -24,7 +24,6 @@ def log_to_jsonl(log_data):
 def process_with_llm(question):
     """Calls AI Pipe using the strict Gemini documentation structure."""
     
-    # Broken into pieces so GitHub doesn't auto-format it as a clickable link
     api_base = "https://" + "aipipe.org"
     url = f"{api_base}/geminiv1beta/models/gemini-2.5-flash:generateContent"
     
@@ -98,13 +97,20 @@ def telegram_webhook():
             chat_id = update["message"]["chat"]["id"]
             user_question = update["message"]["text"]
             
-            # Step 1: Get Answer from AI Pipe
-            answer_json = process_with_llm(user_question)
+            # Step 1: Get raw parsed JSON from AI Pipe
+            raw_llm_json = process_with_llm(user_question)
+            
+            # Step 1.5: Fix the double-nesting bug
+            # If the LLM tried to wrap the answer itself, we extract just the payload
+            if isinstance(raw_llm_json, dict) and "answer" in raw_llm_json:
+                actual_answer = raw_llm_json["answer"]
+            else:
+                actual_answer = raw_llm_json
             
             # Step 2: Format final response securely without double slashes
             safe_host = HOST_URL.rstrip('/') if HOST_URL else ""
             final_response = {
-                "answer": answer_json,
+                "answer": actual_answer,
                 "log_url": f"{safe_host}/run.jsonl"
             }
             
@@ -112,7 +118,6 @@ def telegram_webhook():
             log_to_jsonl({"question": user_question, "final_response": final_response})
             
             # Step 4: Reply to Telegram
-            # THIS FIXES YOUR ERROR: Broken apart to prevent Markdown link bugs
             tg_base = "https://" + "api.telegram.org/bot"
             send_url = f"{tg_base}{TELEGRAM_TOKEN}/sendMessage"
             
